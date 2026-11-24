@@ -3593,7 +3593,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "TBD"
+		(property "Value" "100kΩ"
 			(at 157.226 191.77 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -3627,6 +3627,17 @@
 			)
 		)
 		(property "Description" ""
+			(at 154.94 190.5 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C7467260"
 			(at 154.94 190.5 0)
 			(hide yes)
 			(show_name no)
@@ -3718,6 +3729,17 @@
 				)
 			)
 		)
+		(property "LCSC" "C7467260"
+			(at 119.38 63.5 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "1"
 			(uuid "ef03fe82-ad87-47cf-a924-65df8a896b69")
 		)
@@ -3789,6 +3811,17 @@
 			)
 		)
 		(property "Description" ""
+			(at 144.78 63.5 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C467016"
 			(at 144.78 63.5 0)
 			(hide yes)
 			(show_name no)
@@ -3880,6 +3913,17 @@
 				)
 			)
 		)
+		(property "LCSC" "C155743"
+			(at 104.14 116.84 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "1"
 			(uuid "3c0abe48-b4d4-419d-a17d-29e05bfb6ab8")
 		)
@@ -3917,7 +3961,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "TBD"
+		(property "Value" "100kΩ"
 			(at 68.326 153.67 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -3951,6 +3995,17 @@
 			)
 		)
 		(property "Description" ""
+			(at 66.04 152.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C7467260"
 			(at 66.04 152.4 0)
 			(hide yes)
 			(show_name no)
@@ -4074,7 +4129,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "TBD"
+		(property "Value" "1kΩ"
 			(at 131.826 196.85 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -4108,6 +4163,17 @@
 			)
 		)
 		(property "Description" ""
+			(at 129.54 195.58 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C131396"
 			(at 129.54 195.58 0)
 			(hide yes)
 			(show_name no)
@@ -4244,7 +4310,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "TBD"
+		(property "Value" "100nF"
 			(at 92.202 153.67 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -4278,6 +4344,17 @@
 			)
 		)
 		(property "Description" ""
+			(at 88.9 152.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C467016"
 			(at 88.9 152.4 0)
 			(hide yes)
 			(show_name no)
@@ -4478,7 +4555,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "TBD"
+		(property "Value" "10nF"
 			(at 71.882 194.31 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -4512,6 +4589,17 @@
 			)
 		)
 		(property "Description" ""
+			(at 68.58 193.04 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C5142551"
 			(at 68.58 193.04 0)
 			(hide yes)
 			(show_name no)
@@ -4988,6 +5076,17 @@
 			)
 		)
 		(property "Description" ""
+			(at 167.64 63.5 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C467016"
 			(at 167.64 63.5 0)
 			(hide yes)
 			(show_name no)
@@ -5968,6 +6067,17 @@
 				)
 			)
 		)
+		(property "LCSC" "C155743"
+			(at 78.74 116.84 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "1"
 			(uuid "9283e66f-8bc2-4eaf-a6b5-b2ddcb530c90")
 		)
@@ -6115,6 +6225,17 @@
 			)
 		)
 		(property "Description" ""
+			(at 48.26 193.04 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C273271"
 			(at 48.26 193.04 0)
 			(hide yes)
 			(show_name no)

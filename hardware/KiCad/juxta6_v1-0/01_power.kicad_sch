@@ -2092,6 +2092,17 @@
 				)
 			)
 		)
+		(property "LCSC" "C87153"
+			(at 93.98 96.52 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "1"
 			(uuid "6ab05272-b317-4756-bf5c-b51f9b3a843d")
 		)
@@ -2163,6 +2174,17 @@
 			)
 		)
 		(property "Description" ""
+			(at 27.94 93.98 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C5137497"
 			(at 27.94 93.98 0)
 			(hide yes)
 			(show_name no)
@@ -2398,6 +2420,17 @@
 			)
 		)
 		(property "Description" ""
+			(at 114.3 96.52 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C467016"
 			(at 114.3 96.52 0)
 			(hide yes)
 			(show_name no)
@@ -2673,6 +2706,17 @@
 			)
 		)
 		(property "Description" ""
+			(at 137.16 96.52 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C6119831"
 			(at 137.16 96.52 0)
 			(hide yes)
 			(show_name no)
@@ -3070,6 +3114,17 @@
 				)
 			)
 		)
+		(property "LCSC" "C467016"
+			(at 68.58 93.98 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "1"
 			(uuid "259d8d85-d05c-4406-886f-48807ceb04dc")
 		)
@@ -3094,7 +3149,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(in_pos_files yes)
-		(dnp no)
+		(dnp yes)
 		(uuid "7039ae29-720d-4312-ae61-095fccfdab2e")
 		(property "Reference" "Bat1"
 			(at 40.64 120.56 0)
@@ -3624,6 +3679,17 @@
 			)
 		)
 		(property "Description" ""
+			(at 48.26 93.98 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C467016"
 			(at 48.26 93.98 0)
 			(hide yes)
 			(show_name no)
@@ -4195,6 +4261,17 @@
 			)
 		)
 		(property "Description" ""
+			(at 76.2 60.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C54350326"
 			(at 76.2 60.96 0)
 			(hide yes)
 			(show_name no)
