@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define JUXTA_PRODUCT_NAME "Juxta6-0"
-#define JUXTA_FIRMWARE_VERSION "6.6.2"
+#define JUXTA_FIRMWARE_VERSION "6.8.0"
 /* v10: JXV lux (TEMT6200, whole lux, empty cell if the sample fails).
  * v9: Mobile (JX_) / Base (JB_) identity; JXB peer_id is X|B + 6 hex.
  * v8: JXV temp_c + humidity; vitals floor 60 s; JXS lat/lon; day-relative sec. */
@@ -23,7 +23,12 @@
 #define JUXTA_DEFAULT_INACTIVITY_MULTIPLIER 1U
 #define JUXTA_MAX_INACTIVITY_MULTIPLIER 10U
 
-#define MAGNET_DEBOUNCE_MS 3000U
+/* Delayed Deployment: advertise-only (no scan / motion / NOR) until deployAt. */
+#define JUXTA_MAX_DEPLOY_DELAY_S (14U * 86400U)
+#define DELAYED_ADV_INTERVAL_S 10U
+#define DELAYED_BATT_CHECK_S 300U
+
+#define BUTTON_HOLD_MS 3000U
 #define DFU_HOLD_THRESHOLD_MS 10000U
 /* Soft floor for DFU entry on CR2032 (UVLO is lower; DFU needs headroom). */
 #define BATT_DFU_MIN_MV 2700
@@ -55,6 +60,7 @@ enum juxta_op_mode {
 	JUXTA_OP_MODE_SYNC = 1,
 	JUXTA_OP_MODE_PROD = 2,
 	JUXTA_OP_MODE_DFU = 3,
+	JUXTA_OP_MODE_DELAYED = 4,
 };
 
 #endif /* JUXTA_PROD_H_ */

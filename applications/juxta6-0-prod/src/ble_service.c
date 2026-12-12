@@ -60,6 +60,8 @@ static bool transfer_pumping;
 static struct bt_gatt_notify_params transfer_notify_params;
 static struct k_work_delayable transfer_kick_work;
 static atomic_t datetime_synced;
+/* Delayed Deployment start (unix UTC, 0 = none). RAM only: cleared every sync. */
+static atomic_t deploy_at;
 static char node_response[NODE_RESPONSE_MAX_SIZE];
 static char gateway_command[GATEWAY_COMMAND_MAX_SIZE];
 static char filename_write[FILENAME_WRITE_MAX_SIZE];	 /* received from iOS */
@@ -108,6 +110,16 @@ bool juxta_ble_datetime_synced(void)
 void juxta_ble_clear_datetime_synced(void)
 {
 	atomic_set(&datetime_synced, 0);
+}
+
+uint32_t juxta_ble_deploy_at(void)
+{
+	return (uint32_t)atomic_get(&deploy_at);
+}
+
+void juxta_ble_clear_deploy_at(void)
+{
+	atomic_set(&deploy_at, 0);
 }
 
 /* LiPo curve kept for reference companions; Tag uses CR2032 estimate. */
@@ -306,13 +318,15 @@ static int generate_node_response(char *buffer, size_t buffer_size)
 						   "\"scanInterval\":%u,"
 						   "\"inactivityMultiplier\":%u,"
 						   "\"motionLogging\":%s,"
-						   "\"isBaseStation\":%s}",
+						   "\"isBaseStation\":%s,"
+						   "\"deployAt\":%u}",
 						   JUXTA_FIRMWARE_VERSION, battery_level, memory_level, device_id,
 						   settings->subject_id, settings->experiment, settings->adv_interval_s,
 						   settings->scan_interval_s,
 						   (unsigned int)settings->inactivity_multiplier,
 						   settings->motion_logging != 0U ? "true" : "false",
-						   settings->is_basestation != 0U ? "true" : "false");
+						   settings->is_basestation != 0U ? "true" : "false",
+						   (unsigned int)juxta_ble_deploy_at());
 
 	if (written < 0 || written >= (int)buffer_size)
 	{
@@ -674,6 +688,28 @@ static int apply_gateway_command(const char *json)
 		juxta_ble_datetime_synchronized();
 		(void)juxta_log_append_event_loc(log_ctx, &next, device_id, "time_set", value,
 						 this_loc_valid, this_lat, this_lon);
+	}
+
+	/* After timestamp so the window check can use a clock set in this write. */
+	if (extract_u32(json, "deployAt", &value) == 0)
+	{
+		uint32_t now = juxta_time_now();
+
+		if (value == 0U)
+		{
+			atomic_set(&deploy_at, 0);
+			LOG_INF("deployAt cleared");
+		}
+		else if (now == 0U || value <= now || value - now > JUXTA_MAX_DEPLOY_DELAY_S)
+		{
+			LOG_WRN("gateway deployAt=%u rejected (now=%u, max +%u s)", value, now,
+				JUXTA_MAX_DEPLOY_DELAY_S);
+		}
+		else
+		{
+			atomic_set(&deploy_at, (atomic_val_t)value);
+			LOG_INF("deployAt=%u (in %u s)", value, value - now);
+		}
 	}
 
 	if (extract_bool_true(json, "sendFilenames"))

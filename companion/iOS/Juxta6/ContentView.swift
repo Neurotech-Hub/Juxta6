@@ -560,6 +560,8 @@ class AppState: ObservableObject {
     @Published var batteryLevel: Int? = nil
     @Published var transferredDateKeys: Set<String> = []
     @Published var pushFeedback: String = ""
+    /// Push blocked by a local check (shown in red next to Push).
+    @Published var pushError: String = ""
     @Published var showShelfDisconnectOverlay = false
     /// True after compatible Juxta6 node JSON read populates Device Settings (or ladybug debug seed).
     @Published var hasFullNodeDeviceSettings = false
@@ -594,9 +596,9 @@ class AppState: ObservableObject {
         scanInterval = 30
         advOff = false
         scanOff = false
-        inactivityMultiplier = 1
         motionOff = false
         isBaseStation = false
+        deployAt = nil
         log("Settings reset to defaults")
     }
     @Published var memoryLevel: Int? = nil
@@ -610,21 +612,59 @@ class AppState: ObservableObject {
     @Published var scanInterval = 30
     @Published var advOff = false
     @Published var scanOff = false
-    /// Multiplier applied to the scan interval during inactivity. Sent on the gateway as `inactivityMultiplier`.
-    /// Valid range: 1…10 (1 = effectively disabled).
-    @Published var inactivityMultiplier = 1
+    /// Firmware still supports `inactivityMultiplier` (scan interval × N while inactive); the
+    /// companion has no UI for it and always pushes this value.
+    static let pinnedInactivityMultiplier = 1
     /// When true, motion logging is disabled (`motionLogging: false`).
     @Published var motionOff = false
     /// Base Station advertises as `JB_*`; Mobile Tag as `JX_*` (default).
     @Published var isBaseStation = false
+    /// Delayed Deployment start (gateway `deployAt`, Unix s; nil = off / start on disconnect).
+    /// RAM only on the tag and cleared every sync, so the node reports 0 on each new connection.
+    @Published var deployAt: Date? = nil
+
+    /// Firmware `JUXTA_MAX_DEPLOY_DELAY_S`.
+    static let maxDeployDelay: TimeInterval = 14 * 86_400
+    /// Firmware `DELAYED_ADV_INTERVAL_S`.
+    static let delayedAdvIntervalS = 10
 
     static func clampAdvOrScanInterval(_ value: Int) -> Int {
         if value <= 0 { return 0 }
         return max(1, min(120, value))
     }
 
-    static func normalizedInactiveScanMult(_ value: Int) -> Int {
-        max(1, min(10, value))
+    /// Whole-minute precision so the picker, baseline, and pushed Unix seconds agree.
+    static func wholeMinute(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: (date.timeIntervalSince1970 / 60).rounded(.down) * 60)
+    }
+
+    /// Default when the user turns Delayed Deployment on: top of the hour, one day out.
+    static func defaultDeployAt(now: Date = Date()) -> Date {
+        let dayOut = now.addingTimeInterval(86_400)
+        return Calendar.current.dateInterval(of: .hour, for: dayOut)?.end ?? wholeMinute(dayOut)
+    }
+
+    /// nil when `date` is pushable (nil = off, or in the future and within 14 days).
+    static func deployAtValidationError(_ date: Date?, now: Date = Date()) -> String? {
+        guard let date else { return nil }
+        if date <= now { return "Deploy time has passed — pick a new time or Clear" }
+        if date.timeIntervalSince(now) > maxDeployDelay { return "Deploy time must be within 14 days" }
+        return nil
+    }
+
+    /// "in 2 d 4 h", "in 3 h 12 m", "in 5 m", or "now".
+    static func deployRelativeText(_ date: Date, now: Date = Date()) -> String {
+        let total = Int(date.timeIntervalSince(now))
+        if total <= 0 { return "now" }
+        let minutes = (total + 59) / 60
+        let d = minutes / 1440, h = (minutes % 1440) / 60, m = minutes % 60
+        if d > 0 { return "in \(d) d \(h) h" }
+        if h > 0 { return "in \(h) h \(m) m" }
+        return "in \(m) m"
+    }
+
+    static func deployDateText(_ date: Date) -> String {
+        date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
     }
 
     /// Snapshot of settings as they exist on the connected device (after node read or successful Push).
@@ -637,9 +677,9 @@ class AppState: ObservableObject {
         var scanInterval: Int
         var advOff: Bool
         var scanOff: Bool
-        var inactivityMultiplier: Int
         var motionOff: Bool
         var isBaseStation: Bool
+        var deployAt: Date?
     }
     @Published private var settingsBaseline: SettingsSnapshot? = nil
 
@@ -651,10 +691,25 @@ class AppState: ObservableObject {
             scanInterval: scanInterval,
             advOff: advOff,
             scanOff: scanOff,
-            inactivityMultiplier: inactivityMultiplier,
             motionOff: motionOff,
-            isBaseStation: isBaseStation
+            isBaseStation: isBaseStation,
+            deployAt: deployAt
         )
+    }
+
+    /// Message for the Disconnect confirmation when the device holds a Delayed Deployment
+    /// time (from the last node read / Push, not unpushed edits); nil when none is set.
+    func delayedDisconnectMessage(now: Date = Date()) -> String? {
+        guard let baseline = settingsBaseline, let deployAt = baseline.deployAt else { return nil }
+        let name = connectedDeviceDisplayName.isEmpty ? "The device" : connectedDeviceDisplayName
+        let adv = baseline.advOff ? "Off" : "\(baseline.advInterval) s"
+        let scan = baseline.scanOff ? "Off" : "\(baseline.scanInterval) s"
+        let motion = baseline.motionOff ? "Off" : "On"
+        let settings = "Adv \(adv) / Scan \(scan) / Motion \(motion)"
+        if deployAt <= now {
+            return "The Delayed Deployment time (\(AppState.deployDateText(deployAt))) has passed. \(name) will start logging immediately with \(settings)."
+        }
+        return "\(name) will advertise only (every \(AppState.delayedAdvIntervalS) s) until \(AppState.deployDateText(deployAt)) (\(AppState.deployRelativeText(deployAt, now: now))), then start logging with \(settings)."
     }
 
     func clearSettingsBaseline() {
@@ -670,10 +725,11 @@ class AppState: ObservableObject {
         scanInterval = baseline.scanInterval
         advOff = baseline.advOff
         scanOff = baseline.scanOff
-        inactivityMultiplier = baseline.inactivityMultiplier
         motionOff = baseline.motionOff
         isBaseStation = baseline.isBaseStation
+        deployAt = baseline.deployAt
         pushFeedback = ""
+        pushError = ""
         log("Settings edits discarded (restored from device baseline)")
     }
 
@@ -687,14 +743,15 @@ class AppState: ObservableObject {
         scanInterval = 30
         advOff = false
         scanOff = false
-        inactivityMultiplier = 1
         motionOff = false
         isBaseStation = false
+        deployAt = nil
         firmwareVersion = "6.0.0-debug"
         hasFullNodeDeviceSettings = true
         isDebugDeviceSession = true
         connectedDeviceDisplayName = "JX_DEBUG0"
         pushFeedback = ""
+        pushError = ""
         captureSettingsBaseline()
         log("DEBUG: Seeded device settings baseline (keep applyDebugDeviceSettingsSession in sync with SettingsSnapshot)")
     }
@@ -705,6 +762,8 @@ class AppState: ObservableObject {
         hasFullNodeDeviceSettings = false
         isDebugDeviceSession = false
         pushFeedback = ""
+        pushError = ""
+        deployAt = nil
         firmwareVersion = nil
         connectedDeviceDisplayName = ""
         isBaseStation = false
@@ -727,9 +786,9 @@ class AppState: ObservableObject {
             scanInterval: scanInterval,
             advOff: advOff,
             scanOff: scanOff,
-            inactivityMultiplier: inactivityMultiplier,
             motionOff: motionOff,
-            isBaseStation: isBaseStation
+            isBaseStation: isBaseStation,
+            deployAt: deployAt
         )
         return current != baseline
     }
@@ -957,18 +1016,35 @@ class BLEManager: NSObject, ObservableObject {
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
         )
         
-        // Stop scanning after 120 seconds (cancelled by a manual stop so it can't end a later scan early)
+        armScanTimeout()
+    }
+
+    /// Stop scanning after 120 seconds (cancelled by a manual stop so it can't end a later scan early).
+    private func armScanTimeout() {
+        scanTimeoutWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.stopScanning()
         }
         scanTimeoutWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.scanTimeoutSeconds, execute: work)
     }
+
+    /// The scan-plot detail sheet keeps a running scan going; closing it re-arms a full timeout.
+    func setScanTimeoutSuspended(_ suspended: Bool) {
+        guard appState.isScanning else { return }
+        if suspended {
+            scanTimeoutWork?.cancel()
+            scanTimeoutWork = nil
+        } else {
+            armScanTimeout()
+        }
+    }
     
     func stopScanning() {
         scanTimeoutWork?.cancel()
         scanTimeoutWork = nil
         centralManager?.stopScan()
+        appState.scanPlot.endScan()
         appState.isScanning = false
         appState.log("Scan stopped")
         appState.scheduleClearDevices()
@@ -1070,6 +1146,14 @@ class BLEManager: NSObject, ObservableObject {
             return
         }
 
+        if let deployError = AppState.deployAtValidationError(appState.deployAt) {
+            appState.pushFeedback = ""
+            appState.pushError = deployError
+            appState.log("Push blocked: \(deployError)")
+            return
+        }
+        appState.pushError = ""
+
         let roleChanged = appState.isBaseStationDirty
         // Align subject prefix with role when it is still a default ADV identity.
         if roleChanged {
@@ -1085,9 +1169,10 @@ class BLEManager: NSObject, ObservableObject {
             "subjectId": trimmedSubject,
             "advInterval": adv,
             "scanInterval": scan,
-            "inactivityMultiplier": AppState.normalizedInactiveScanMult(appState.inactivityMultiplier),
+            "inactivityMultiplier": AppState.pinnedInactivityMultiplier,
             "motionLogging": !appState.motionOff,
-            "isBaseStation": appState.isBaseStation
+            "isBaseStation": appState.isBaseStation,
+            "deployAt": appState.deployAt.map { Int($0.timeIntervalSince1970) } ?? 0
         ]
 
         if roleChanged {
@@ -1441,7 +1526,10 @@ extension BLEManager: CBCentralManagerDelegate {
 
         let isConnectable = (advertisementData[CBAdvertisementDataIsConnectable] as? NSNumber)?.boolValue ?? isHublinkAdvertiser
         let plotName = advertisedName ?? "ID-\(peripheral.identifier.uuidString.prefix(4))"
-        appState.scanPlot.record(deviceID: peripheral.identifier, name: plotName, rssi: rssiValue, isConnectable: isConnectable)
+        let status = (advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data)
+            .flatMap(JuxtaAdvStatus.init(manufacturerData:))
+        appState.scanPlot.record(deviceID: peripheral.identifier, name: plotName, rssi: rssiValue,
+                                 isConnectable: isConnectable, status: status)
         if isJuxtaName, loggedPlotDevices.insert(peripheral.identifier).inserted {
             appState.log("ADVERTISER: \(plotName) \(isConnectable ? "connectable" : "non-connectable") (RSSI: \(rssiValue))")
         }
@@ -1825,10 +1913,12 @@ extension BLEManager: CBPeripheralDelegate {
                             }
                         }
 
-                        if let multiplier = json["inactivityMultiplier"] as? Int {
-                            DispatchQueue.main.async {
-                                self.appState.inactivityMultiplier = AppState.normalizedInactiveScanMult(multiplier)
-                            }
+                        // `inactivityMultiplier` from the node is ignored (pinned; see AppState).
+
+                        let deployAtUnix = json["deployAt"] as? Int ?? 0
+                        DispatchQueue.main.async {
+                            self.appState.deployAt = deployAtUnix > 0
+                                ? Date(timeIntervalSince1970: TimeInterval(deployAtUnix)) : nil
                         }
 
                         if let motionLogging = json["motionLogging"] as? Bool {
@@ -2039,6 +2129,8 @@ struct ContentView: View {
     @State private var selectedTab: AppTab = .device
     @State private var showDeviceSettingsEditor = false
     @State private var showUnpushedSettingsAlert = false
+    @State private var showDelayedDisconnectAlert = false
+    @State private var delayedDisconnectMessage = ""
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -2165,7 +2257,8 @@ struct ContentView: View {
                 GeometryReader { geo in
                     deviceListView
                         .safeAreaInset(edge: .bottom, spacing: 0) {
-                            ScanRSSIPlotPanel(model: appState.scanPlot, isScanning: appState.isScanning)
+                            ScanRSSIPlotPanel(model: appState.scanPlot, isScanning: appState.isScanning,
+                                              onDetailPresented: { bleManager.setScanTimeoutSuspended($0) })
                                 .frame(height: geo.size.height * 0.5)
                         }
                 }
@@ -2425,7 +2518,12 @@ struct ContentView: View {
                 Spacer()
                 
                 Button(action: {
-                    bleManager.disconnect()
+                    if let message = appState.delayedDisconnectMessage() {
+                        delayedDisconnectMessage = message
+                        showDelayedDisconnectAlert = true
+                    } else {
+                        bleManager.disconnect()
+                    }
                 }) {
                     Text("Disconnect")
                         .lineLimit(1)
@@ -2477,7 +2575,7 @@ struct ContentView: View {
                         }
                     }
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.large])
             .interactiveDismissDisabled(appState.hasUnsavedSettings)
             .alert("Restore Defaults", isPresented: $appState.showDefaultSettingsAlert) {
                 Button("Cancel", role: .cancel) { }
@@ -2485,7 +2583,7 @@ struct ContentView: View {
                     appState.resetSettingsToDefaults()
                 }
             } message: {
-                Text("Advertising interval will be set to 2 s, scanning interval to 30 s, inactive scan multiplier to 1×, with motion logging on and role Mobile Tag. Tap Push to send these values to the device.")
+                Text("Advertising interval will be set to 2 s, scanning interval to 30 s, with motion logging on, role Mobile Tag, and Delayed Deployment off. Tap Push to send these values to the device.")
             }
             .alert("Unpushed Settings", isPresented: $showUnpushedSettingsAlert) {
                 Button("Return to Edit", role: .cancel) { }
@@ -2496,6 +2594,12 @@ struct ContentView: View {
             } message: {
                 Text("You have edited settings without pushing them to the device.")
             }
+        }
+        .alert("Delayed Deployment", isPresented: $showDelayedDisconnectAlert) {
+            Button("Cancel", role: .cancel) { }
+            Button("Disconnect") { bleManager.disconnect() }
+        } message: {
+            Text(delayedDisconnectMessage)
         }
         .alert("Clear Memory", isPresented: $appState.showClearMemoryAlert) {
             Button("Cancel", role: .cancel) { }
@@ -2516,6 +2620,7 @@ struct ContentView: View {
             if !connected {
                 showUnpushedSettingsAlert = false
                 showDeviceSettingsEditor = false
+                showDelayedDisconnectAlert = false
             }
         }
     }
@@ -2567,12 +2672,18 @@ struct ContentView: View {
                 rightLabel: "Scan",
                 rightValue: appState.scanOff ? "Off" : "\(appState.scanInterval)s"
             )
-            deviceSettingsSummaryPairRow(
-                leftLabel: "Motion",
-                leftValue: appState.motionOff ? "Off" : "On",
-                rightLabel: "Inactive Mult",
-                rightValue: "\(appState.inactivityMultiplier)×"
+            deviceSettingsSummaryRow(
+                label: "Motion",
+                value: appState.motionOff ? "Off" : "On"
             )
+            TimelineView(.everyMinute) { context in
+                deviceSettingsSummaryRow(
+                    label: "Delayed",
+                    value: appState.deployAt.map {
+                        "\(AppState.deployDateText($0)) (\(AppState.deployRelativeText($0, now: context.date)))"
+                    } ?? "Off"
+                )
+            }
         }
         .padding(12)
         .background(Color(.systemGray6))
@@ -2649,6 +2760,13 @@ struct ContentView: View {
                         Text(appState.pushFeedback)
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(.green)
+                            .transition(.opacity)
+                    } else if !appState.pushError.isEmpty {
+                        Text(appState.pushError)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.red)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.trailing)
                             .transition(.opacity)
                     } else if appState.hasUnsavedSettings {
                         Text("Not pushed")
@@ -2762,33 +2880,73 @@ struct ContentView: View {
                     settingsEnabledToggle(isOff: $appState.scanOff)
                 }
 
-                HStack(alignment: .center, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Inactive Scan Mult")
-                            .font(.system(size: 12))
-                            .foregroundColor(.secondary)
-                        Stepper(value: $appState.inactivityMultiplier, in: 1...10) {
-                            Text("\(appState.inactivityMultiplier)×")
-                                .font(.system(size: 13, design: .monospaced))
-                        }
-                        .disabled(appState.scanOff || appState.motionOff)
-                        .opacity(appState.scanOff || appState.motionOff ? 0.45 : 1)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    VStack(alignment: .trailing, spacing: 4) {
-                        Text("Motion")
-                            .font(.system(size: 12))
-                            .foregroundColor(.secondary)
-                        settingsEnabledToggle(isOff: $appState.motionOff)
-                    }
+                HStack(spacing: 8) {
+                    Text("Motion")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                        .frame(width: 70, alignment: .leading)
+                    Spacer()
+                    settingsEnabledToggle(isOff: $appState.motionOff)
                 }
+
+                delayedDeploymentEditor
             }
             .padding(16)
         }
         .background(Color(.systemBackground))
         .animation(.easeInOut(duration: 0.2), value: appState.pushFeedback)
         .animation(.easeInOut(duration: 0.2), value: appState.hasUnsavedSettings)
+        .onChange(of: appState.deployAt) { _, _ in appState.pushError = "" }
+    }
+
+    /// Off = production starts on disconnect; set = advertise-only until the chosen time (≤14 days).
+    private var delayedDeploymentEditor: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("Delayed Deployment")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                Spacer()
+                if appState.deployAt != nil {
+                    Button("Clear") { appState.deployAt = nil }
+                        .font(.system(size: 13, weight: .semibold))
+                        .accessibilityLabel("Clear Delayed Deployment")
+                }
+            }
+
+            if let deployAt = appState.deployAt {
+                let now = Date()
+                DatePicker(
+                    "Start",
+                    selection: Binding(
+                        get: { deployAt },
+                        set: { appState.deployAt = AppState.wholeMinute($0) }
+                    ),
+                    in: now...now.addingTimeInterval(AppState.maxDeployDelay),
+                    displayedComponents: [.date, .hourAndMinute]
+                )
+                .datePickerStyle(.compact)
+                .font(.system(size: 13))
+                TimelineView(.everyMinute) { context in
+                    Text(AppState.deployAtValidationError(deployAt, now: context.date)
+                         ?? "Starts \(AppState.deployRelativeText(deployAt, now: context.date)). Until then the device only advertises (every \(AppState.delayedAdvIntervalS) s): no scanning, motion, or logging.")
+                        .font(.system(size: 11))
+                        .foregroundColor(AppState.deployAtValidationError(deployAt, now: context.date) == nil
+                                         ? .secondary : .red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Text("Off — starts immediately on disconnect")
+                        .font(.system(size: 13))
+                        .foregroundColor(.primary)
+                    Spacer()
+                    Button("Set") { appState.deployAt = AppState.defaultDeployAt() }
+                        .font(.system(size: 13, weight: .semibold))
+                        .accessibilityLabel("Set a Delayed Deployment time")
+                }
+            }
+        }
     }
 
     /// Standard iOS toggle: on (right) means the feature is enabled. Backing store is still `*Off`.

@@ -1,11 +1,12 @@
 # juxta6-0-prod (M3)
 
-Juxta-style firmware for nRF54L15 Tag: shelf / magnet / **Hublink GATT sync** /
+Juxta-style firmware for nRF54L15 Tag: shelf / button / **Hublink GATT sync** /
+optional **Delayed Deployment** /
 dual-antenna advertising RSSI / ADXL motion + BME688 T/RH + TEMT6200 lux + VDD vitals /
 **MX25L3233 NOR CSV** / **MCUboot SMP BLE DFU** (nRF Device Manager).
 
 External flash is Macronix **MX25L3233FZBI-08G-TR** (32 Mbit / 4 MiB) on Tag U8
-SPI (`P2.01/02/04`, CS `P2.05`). Schema **`jxta-nor-csv-v10`** (firmware **6.6.2**):
+SPI (`P2.01/02/04`, CS `P2.05`). Schema **`jxta-nor-csv-v10`** (firmware **6.8.0**):
 
 | File | Columns |
 |------|---------|
@@ -50,7 +51,7 @@ lengthened to validate reseat hypothesis). ADXL / BME / BMI / SPI NOR are
 connection. A valid BTN1 hold of 3–10 s soft-reboots into sync via a `__noinit`
 wake handoff after the button is released. A hold of ≥10 s enters DFU in place
 immediately (3× green → fast blue — that cue marks the 10 s threshold). Entry
-cue chirp covers cold boot→shelf, prod magnet escape, gateway reset, and DFU exit.
+cue chirp covers cold boot→shelf, prod / delayed button escape, gateway reset, and DFU exit.
 
 A hardware **watchdog** (`wdt31`, 60 s) arms after bring-up and is fed from all
 long-lived loops (paused while halted by the debugger). Fatal errors reboot
@@ -80,6 +81,9 @@ Cold CR2032 boot: **500 ms** settle → VDD/UVLO gate → deferred `device_init`
 burst length. Defaults: **scan every 30 s**, **adv every 2 s** (0 = disable that
 modality). Each burst is fixed ~**1 s** (scan = 500 ms ANT1 + 500 ms ANT2;
 adv = 1000 ms non-connectable). Never both at once; scan wins if both due.
+
+Production ADV and sync scan response carry status manufacturer data (see [6.7.0](#670-advertising-status),
+v2 fields in [6.8.0](#680-delayed-deployment)). Production scans ignore peers whose status says Delayed Deployment.
 
 ## Battery life
 
@@ -158,14 +162,15 @@ image. Commit `dist/` when you want to share the zip; `build/` stays gitignored.
    Hublink advertising (`JX_*` / `JB_*` via `bt_set_name` + scan response; Hublink UUID in ADV).
    Hold ≥10 s for DFU (fast blue starts at the threshold; release when ready).
 3. Connect; peripheral negotiates **MTU 247**. Read **Node** (`firmwareVersion`
-   `6.6.2`, `isBaseStation`, `memoryLevel` from NOR fill, refreshed at vitals
+   `6.8.0`, `isBaseStation`, `memoryLevel` from NOR fill, refreshed at vitals
    cadence); write **Gateway** JSON with `"timestamp": <unix>` plus optional
    `latitude` / `longitude` (and optional settings including `isBaseStation`).
    Open-Meteo outdoor temp is display-only on the phone — not sent to the tag.
-4. Disconnect → 5× blink → production (LED off). BT callbacks only set flags;
+4. Disconnect → 5× blink → production (LED off), or Delayed Deployment first if
+   the gateway set a future `deployAt` (see [6.8.0](#680-delayed-deployment)). BT callbacks only set flags;
    `user_connected` / `user_disconnected` JXS rows are written from the main
    thread (or the gateway time-set work), so a disconnect never waits on NOR.
-5. During production, hold **BTN1** ≥3 s to shelf: **red+blue** while holding,
+5. During production or Delayed Deployment, hold **BTN1** ≥3 s to shelf: **red+blue** while holding,
    LEDs off at 3 s (commit) → **5× green blink** → **1 s** release debounce →
    shelf chirps resume.
 6. RTT shows `JXB` / `JXV`; companion **LIST** / pull dated `JX{S|V|B}YYYYMMDD.csv`.
@@ -176,7 +181,70 @@ image. Commit `dist/` when you want to share the zip; `build/` stays gitignored.
    data past a gap is always removed. While erasing, LIST returns `EOF` and
    file requests are refused.
 
-iOS companion: [companion/iOS](../../companion/iOS) (`Juxta6.xcodeproj`, firmware `6.6.2` / schema v10).
+iOS companion: [companion/iOS](../../companion/iOS) (`Juxta6.xcodeproj`, firmware `6.8.0` / schema v10).
+
+## 6.8.0 Delayed Deployment
+
+Saves battery while Tags wait to be collared. The gateway may write
+`"deployAt": <unix>` (`0` clears). The tag accepts it only if the clock is set
+and the time is in the future and at most **14 days** ahead
+(`JUXTA_MAX_DEPLOY_DELAY_S`); otherwise it logs a warning and ignores it. The
+value is RAM only and is cleared at the start of every sync, so every sync
+starts with no schedule. Node echoes it as `"deployAt"` (`0` = none).
+
+On disconnect with a future `deployAt`, the tag enters Delayed Deployment
+instead of production:
+
+- Non-connectable `ad_prod` advert, 1 s burst every **10 s**
+  (`DELAYED_ADV_INTERVAL_S`), offset by the same per-device phase as production.
+- No scanning, no motion polling, no JXV/JXB rows, no LED.
+- Battery/UVLO check every **5 min** (`DELAYED_BATT_CHECK_S`); a trip logs
+  `low_battery` and enters UVLO lockout, like production.
+- BTN1 ≥3 s → shelf (same cue as production); gateway reset is honoured.
+- JXS rows `deploy_scheduled` on entry and `deploy_start` when the time is
+  reached. Motion restarts (count from zero) and production begins with the
+  saved settings.
+
+A reset during the delay lands in shelf, as in production (the clock is RAM
+only). Estimated average current is about 58 µA (shelf baseline plus a 10 s
+advert), against 141 µA for the default production cadence. Not yet measured.
+
+The status blob is now **v2** (13 bytes): bytes 0–9 are unchanged from v1, and
+two fields are appended. Production ADV uses 29 of 31 bytes; the sync scan
+response uses 26.
+
+| Bytes | Field | Notes |
+|-------|-------|-------|
+| 2 | Layout version | `2` |
+| 8–9 | Motion count | Also `0` during Delayed Deployment |
+| 10 | Mode | `0` production, `1` sync, `2` Delayed Deployment |
+| 11–12 | Minutes to start | Minutes until `deployAt`, rounded up (`0` = none). Production always reports `0` |
+
+The internal op mode is `JUXTA_OP_MODE_DELAYED` (4). Readers should accept
+v1 (10 bytes) and v2 (≥13 bytes).
+
+## 6.7.0 Advertising status
+
+Production and sync adverts (`JX_*` / `JB_*`) carry 10 bytes of manufacturer
+data, little-endian. Production puts it in the non-connectable ADV (26 of 31
+bytes). Sync puts it in the scan response next to the name (23 of 31 bytes),
+because the 128-bit Hublink UUID fills the ADV; iOS merges the scan response
+into the same advertisement data. DFU adverts are unchanged.
+
+| Bytes | Field | Notes |
+|-------|-------|-------|
+| 0–1 | Company ID | `0xFFFF` (Bluetooth SIG test/development; no Juxta CID) |
+| 2 | Layout version | `1` |
+| 3 | Battery % | CR2032 estimate (same as Node `batteryLevel`). Production: last vitals sample, seeded at production start. Sync: read once at sync start |
+| 4–5 | JXV kB | Sum of all JXV pseudo-file lengths ÷ 1024 (headers included) |
+| 6–7 | JXB kB | Same for JXB |
+| 8–9 | Motion count | ADXL ticks since the last JXV row (during sync: since boot); `0` when `motionLogging` is off |
+
+JXV / JXB kB are a liveness trend, not exact row counts: they should climb over
+days, drop to ~0 after `clearMemory`, and go flat when a region latches full.
+All fields are RAM reads; nothing scans NOR. Production refreshes before each
+burst. Sync refreshes about every 1 s while unconnected (`bt_le_adv_update_data`),
+skipping refreshes while a `clearMemory` erase is running.
 
 ## 6.6.2 Notify file transfer
 

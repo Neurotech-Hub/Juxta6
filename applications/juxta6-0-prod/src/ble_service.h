@@ -53,6 +53,11 @@ void juxta_ble_set_memory_level(uint8_t percent);
 bool juxta_ble_datetime_synced(void);
 void juxta_ble_clear_datetime_synced(void);
 
+/* Delayed Deployment start set by the gateway `deployAt` key (unix UTC,
+ * 0 = none). Validated to (now, now + JUXTA_MAX_DEPLOY_DELAY_S]. RAM only. */
+uint32_t juxta_ble_deploy_at(void);
+void juxta_ble_clear_deploy_at(void);
+
 /* Optional: implemented in main.c (may be empty). */
 void juxta_ble_timing_update_trigger(void);
 void juxta_ble_datetime_synchronized(void);

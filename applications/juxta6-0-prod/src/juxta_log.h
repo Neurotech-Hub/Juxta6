@@ -89,6 +89,9 @@ int juxta_log_read_file_for_transfer(struct juxta_log_context *ctx,
 									 uint8_t *buffer, size_t buffer_size, size_t *bytes_read);
 int juxta_log_recover_files(struct juxta_log_context *ctx);
 uint8_t juxta_log_memory_level_percent(const struct juxta_log_context *ctx);
+/* Sum of catalog lengths for every pseudo-file of one type (headers
+ * included). RAM only — no NOR scan. Resets on clearMemory. */
+uint32_t juxta_log_type_bytes(const struct juxta_log_context *ctx, enum juxta_log_type type);
 
 /* Drain one pending "region latched full" notification. Returns 1 and copies
  * the region prefix ("JXS"/"JXV"/"JXB") into prefix (needs >= 4 bytes) if a

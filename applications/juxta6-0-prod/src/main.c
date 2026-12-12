@@ -1,7 +1,8 @@
 /*
  * juxta6-0-prod: Juxta-style shelf / Hublink sync / dual-antenna RSSI /
  * MX25L3233 NOR CSV (JXS/JXV/JXB) with RTT mirrors. MCUboot SMP BLE DFU
- * (≥10 s magnet hold, entered in place at the threshold). No Channel Sounding.
+ * (≥10 s button hold, entered in place at the threshold). Optional Delayed
+ * Deployment (advertise-only until a gateway-set start). No Channel Sounding.
  */
 
 #include <errno.h>
@@ -23,6 +24,7 @@
 #include <zephyr/net_buf.h>
 #include <zephyr/pm/device.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/poweroff.h>
 #include <zephyr/sys/reboot.h>
 #include <zephyr/sys/util.h>
@@ -48,6 +50,7 @@ LOG_MODULE_REGISTER(juxta6_0_prod, LOG_LEVEL_INF);
 #define ANT_DWELL_MS 500U   /* per-antenna dwell inside one scan burst */
 #define SCAN_BURST_MS 1000U /* total passive scan wall time (2 × ANT_DWELL) */
 #define ADV_BURST_MS 1000U  /* non-connectable adv burst wall time */
+#define DELAYED_LOOP_MS 100U /* Delayed Deployment idle step (button poll granularity) */
 
 BUILD_ASSERT(ANT_DWELL_MS * 2U == SCAN_BURST_MS, "scan burst must be two antenna dwells");
 
@@ -93,6 +96,27 @@ static bool pending_boot;
 static atomic_t pending_user_connected;
 static atomic_t pending_user_disconnected;
 
+/*
+ * Status manufacturer data, little-endian, layout v2 (v1 = bytes 0..9 only):
+ *   [0..1] company ID  [2] version  [3] battery %
+ *   [4..5] JXV kB      [6..7] JXB kB  [8..9] motion count (0 if motionLogging off
+ *                                             or Delayed Deployment)
+ *   [10] mode (ADV_STATUS_MODE_*)  [11..12] minutes until deployAt (0 = none)
+ * 0xFFFF is the Bluetooth SIG test/development company ID (no Juxta CID).
+ * Production / Delayed: in the non-connectable ADV. Sync: in the scan response
+ * (the 128-bit Hublink UUID leaves no room in the ADV).
+ */
+#define ADV_STATUS_COMPANY_ID 0xFFFFU
+#define ADV_STATUS_VERSION 2U
+#define ADV_STATUS_LEN 13U
+#define ADV_STATUS_MODE_PROD 0U
+#define ADV_STATUS_MODE_SYNC 1U
+#define ADV_STATUS_MODE_DELAYED 2U
+#define SYNC_STATUS_REFRESH_MS 1000
+
+static uint8_t adv_status[ADV_STATUS_LEN];
+static uint8_t adv_batt_pct;
+
 static struct bt_data ad_sync[] = {
 	BT_DATA_BYTES(BT_DATA_FLAGS, (BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR)),
 	BT_DATA_BYTES(BT_DATA_UUID128_ALL, JUXTA_HUBLINK_SERVICE_UUID),
@@ -100,12 +124,52 @@ static struct bt_data ad_sync[] = {
 
 static struct bt_data sd_sync[] = {
 	BT_DATA(BT_DATA_NAME_COMPLETE, local_name, 0),
+	BT_DATA(BT_DATA_MANUFACTURER_DATA, adv_status, sizeof(adv_status)),
 };
 
 static struct bt_data ad_prod[] = {
 	BT_DATA_BYTES(BT_DATA_FLAGS, BT_LE_AD_NO_BREDR),
 	BT_DATA(BT_DATA_NAME_COMPLETE, local_name, 0),
+	BT_DATA(BT_DATA_MANUFACTURER_DATA, adv_status, sizeof(adv_status)),
 };
+
+static uint16_t sat_u16(uint32_t v)
+{
+	return (v > UINT16_MAX) ? UINT16_MAX : (uint16_t)v;
+}
+
+/* Refresh adv_status (RAM only, no NOR scan). Call before starting or
+ * updating an advert that carries it. */
+static void adv_status_update(void)
+{
+	int op = (int)atomic_get(&app_mode);
+	uint8_t mode = (op == JUXTA_OP_MODE_DELAYED) ? ADV_STATUS_MODE_DELAYED
+		       : (op == JUXTA_OP_MODE_SYNC)  ? ADV_STATUS_MODE_SYNC
+						     : ADV_STATUS_MODE_PROD;
+	uint32_t motion = 0U;
+	uint32_t deploy_at = juxta_ble_deploy_at();
+	uint32_t now = juxta_time_now();
+	uint32_t minutes = 0U;
+
+	if (mode != ADV_STATUS_MODE_DELAYED && juxta_settings_get()->motion_logging != 0U) {
+		struct juxta_motion_sample m;
+
+		juxta_motion_peek(&m);
+		motion = m.motion_count;
+	}
+	if (mode != ADV_STATUS_MODE_PROD && deploy_at != 0U && now != 0U && deploy_at > now) {
+		minutes = (deploy_at - now + 59U) / 60U;
+	}
+
+	sys_put_le16(ADV_STATUS_COMPANY_ID, &adv_status[0]);
+	adv_status[2] = ADV_STATUS_VERSION;
+	adv_status[3] = adv_batt_pct;
+	sys_put_le16(sat_u16(juxta_log_type_bytes(&log_ctx, JUXTA_LOG_JXV) / 1024U), &adv_status[4]);
+	sys_put_le16(sat_u16(juxta_log_type_bytes(&log_ctx, JUXTA_LOG_JXB) / 1024U), &adv_status[6]);
+	sys_put_le16(sat_u16(motion), &adv_status[8]);
+	adv_status[10] = mode;
+	sys_put_le16(sat_u16(minutes), &adv_status[11]);
+}
 
 struct peer_slot {
 	char name[JUXTA_ID_LEN];
@@ -321,7 +385,7 @@ static __noinit uint32_t init_reboot_count;
 static __noinit uint32_t shelf_wake_magic;
 static __noinit int shelf_wake_held_ms;
 
-static int magnet_wait_hold(void);
+static int button_wait_hold(void);
 static void run_dfu_mode(void);
 
 static void init_reboot_state_reset(void)
@@ -473,10 +537,10 @@ static void enter_shelf(const char *reason)
 	led_boot_chirp();
 
 	for (;;) {
-		int held_ms = magnet_wait_hold();
+		int held_ms = button_wait_hold();
 
 		leds_off();
-		if (held_ms < (int)MAGNET_DEBOUNCE_MS) {
+		if (held_ms < (int)BUTTON_HOLD_MS) {
 			LOG_INF("Shelf false positive hold_ms=%d — stay in shelf", held_ms);
 			continue;
 		}
@@ -651,11 +715,14 @@ BT_CONN_CB_DEFINE(prod_conn_cb) = {
 	.disconnected = disconnected,
 };
 
-static void extract_name(struct net_buf_simple *ad_buf, char *dev_name, size_t name_sz)
+/* Advertised name, plus whether the sender's v2+ status says Delayed Deployment. */
+static void extract_name(struct net_buf_simple *ad_buf, char *dev_name, size_t name_sz,
+			 bool *delayed)
 {
 	struct net_buf_simple_state state;
 
 	memset(dev_name, 0, name_sz);
+	*delayed = false;
 	if (ad_buf == NULL || name_sz == 0U) {
 		return;
 	}
@@ -677,6 +744,12 @@ static void extract_name(struct net_buf_simple *ad_buf, char *dev_name, size_t n
 		    flen < name_sz) {
 			memcpy(dev_name, ad_buf->data, flen);
 			dev_name[flen] = '\0';
+		}
+		if (ftype == BT_DATA_MANUFACTURER_DATA && flen >= ADV_STATUS_LEN &&
+		    sys_get_le16(ad_buf->data) == ADV_STATUS_COMPANY_ID &&
+		    ad_buf->data[2] >= ADV_STATUS_VERSION &&
+		    ad_buf->data[10] == ADV_STATUS_MODE_DELAYED) {
+			*delayed = true;
 		}
 		net_buf_simple_pull(ad_buf, flen);
 	}
@@ -734,13 +807,15 @@ static void peers_flush_jxb(void)
 static void scan_recv(const struct bt_le_scan_recv_info *info, struct net_buf_simple *buf)
 {
 	char name[JUXTA_ID_LEN];
+	bool delayed;
 
 	if ((int)atomic_get(&app_mode) != JUXTA_OP_MODE_PROD) {
 		return;
 	}
 
-	extract_name(buf, name, sizeof(name));
-	if (juxta_id_is_peer_name(name, local_name)) {
+	/* A Tag still in Delayed Deployment is not on an animal yet — never log it. */
+	extract_name(buf, name, sizeof(name), &delayed);
+	if (!delayed && juxta_id_is_peer_name(name, local_name)) {
 		peer_note_max(name, info->rssi);
 	}
 }
@@ -749,7 +824,7 @@ static struct bt_le_scan_cb scan_cb = {
 	.recv = scan_recv,
 };
 
-static int magnet_wait_hold(void)
+static int button_wait_hold(void)
 {
 	int64_t press_ms;
 	int64_t next_chirp_ms;
@@ -774,7 +849,7 @@ static int magnet_wait_hold(void)
 		int64_t held = k_uptime_get() - press_ms;
 
 		prod_wdt_feed();
-		if (!saw_3s && held >= (int64_t)MAGNET_DEBOUNCE_MS) {
+		if (!saw_3s && held >= (int64_t)BUTTON_HOLD_MS) {
 			saw_3s = true;
 			leds_off(); /* commit cue */
 		}
@@ -839,7 +914,7 @@ static void run_dfu_mode(void)
 	/*
 	 * Wake hold may still be down (we entered at 10 s without waiting).
 	 * Fast-blue through that release, then arm exit. Do not use
-	 * magnet_wait_hold(): its red LED would steal the DFU cue.
+	 * button_wait_hold(): its red LED would steal the DFU cue.
 	 */
 	while (gpio_pin_get_dt(&button) > 0) {
 		prod_wdt_feed();
@@ -848,7 +923,7 @@ static void run_dfu_mode(void)
 	}
 
 	LOG_INF("DFU: hold BTN1 ≥%u ms (LED off = committed; release to leave)",
-		MAGNET_DEBOUNCE_MS);
+		BUTTON_HOLD_MS);
 	for (;;) {
 		prod_wdt_feed();
 		led_fast_blue_step(((k_uptime_get() / 50) % 2) == 0);
@@ -864,7 +939,7 @@ static void run_dfu_mode(void)
 			int hold_ms = (int)(k_uptime_get() - press_ms);
 
 			prod_wdt_feed();
-			if (!committed && hold_ms >= (int)MAGNET_DEBOUNCE_MS) {
+			if (!committed && hold_ms >= (int)BUTTON_HOLD_MS) {
 				committed = true;
 				leds_off(); /* commit cue — stay dark until release */
 				LOG_INF("DFU exit committed — release to return to shelf");
@@ -875,7 +950,7 @@ static void run_dfu_mode(void)
 		}
 
 		if (!committed) {
-			LOG_INF("DFU magnet false positive hold_ms=%d — stay in DFU",
+			LOG_INF("DFU button false positive hold_ms=%d — stay in DFU",
 				(int)(k_uptime_get() - press_ms));
 			continue;
 		}
@@ -890,8 +965,11 @@ static void run_dfu_mode(void)
 
 static int start_sync_adv(void)
 {
-	/* Hublink UUID in ADV (iOS filters on it); name in scan rsp. */
+	/* Hublink UUID in ADV (iOS filters on it); name + status in scan rsp. */
 	sd_sync[0].data_len = (uint8_t)strlen(local_name);
+	if (!juxta_log_busy()) {
+		adv_status_update();
+	}
 	(void)bt_le_adv_stop();
 	return bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad_sync, ARRAY_SIZE(ad_sync), sd_sync,
 			       ARRAY_SIZE(sd_sync));
@@ -900,9 +978,11 @@ static int start_sync_adv(void)
 static void run_sync_phase(void)
 {
 	bool blink_on = false;
+	int64_t next_status_ms;
 
 	atomic_set(&app_mode, JUXTA_OP_MODE_SYNC);
 	juxta_ble_clear_datetime_synced();
+	juxta_ble_clear_deploy_at();
 	atomic_set(&sync_restart_adv_req, 0);
 	atomic_set(&enter_prod_req, 0);
 	pending_shelf_exit = true;
@@ -912,10 +992,12 @@ static void run_sync_phase(void)
 	juxta_rtt_jxs("shelf_exit");
 	juxta_rtt_jxs("boot");
 
+	adv_batt_pct = juxta_vdd_mv_to_percent_cr2032(juxta_vdd_read_mv());
 	if (start_sync_adv() != 0) {
 		LOG_ERR("sync adv failed");
 		enter_shelf("sync_adv_fail");
 	}
+	next_status_ms = k_uptime_get() + SYNC_STATUS_REFRESH_MS;
 
 	LOG_INF("Sync phase — connect companion, write timestamp, disconnect");
 
@@ -934,6 +1016,16 @@ static void run_sync_phase(void)
 			if (start_sync_adv() != 0) {
 				LOG_ERR("sync adv restart failed");
 				enter_shelf("sync_adv_fail");
+			}
+		}
+		/* Keep scan-rsp motion current while waiting. Skip while a
+		 * clearMemory erase holds the log so the blink loop never stalls. */
+		if (atomic_get(&ble_connected) == 0 && k_uptime_get() >= next_status_ms) {
+			next_status_ms = k_uptime_get() + SYNC_STATUS_REFRESH_MS;
+			if (!juxta_log_busy()) {
+				adv_status_update();
+				(void)bt_le_adv_update_data(ad_sync, ARRAY_SIZE(ad_sync), sd_sync,
+							    ARRAY_SIZE(sd_sync));
 			}
 		}
 		/* Solid green while connected; slow blink while waiting. */
@@ -1031,6 +1123,8 @@ static void production_vitals(void)
 	bool humidity_ok = false;
 	bool lux_ok = false;
 
+	adv_batt_pct = juxta_vdd_mv_to_percent_cr2032(batt);
+
 	juxta_motion_take(&m);
 	if (juxta_settings_get()->motion_logging == 0U) {
 		m.motion_count = 0U;
@@ -1098,6 +1192,116 @@ static uint32_t prod_id_phase_s(uint32_t modulus, uint32_t salt)
 	return h % modulus;
 }
 
+/* Button during production / Delayed Deployment → shelf (R+B cue, off at 3 s = commit). */
+static void button_hold_to_shelf(void)
+{
+	int held = 0;
+	bool committed = false;
+
+	if (gpio_pin_get_dt(&button) <= 0) {
+		return;
+	}
+
+	leds_off();
+	(void)gpio_pin_set_dt(&led_r, 1);
+	(void)gpio_pin_set_dt(&led_b, 1);
+
+	while (gpio_pin_get_dt(&button) > 0) {
+		prod_wdt_feed();
+		k_sleep(K_MSEC(20));
+		held += 20;
+		if (held >= (int)BUTTON_HOLD_MS) {
+			committed = true;
+			leds_off(); /* commit cue */
+			break;
+		}
+	}
+
+	if (committed) {
+		blink_n(5);
+		/* Let the user release before the shelf wait loop. */
+		k_sleep(K_SECONDS(1));
+		while (gpio_pin_get_dt(&button) > 0) {
+			prod_wdt_feed();
+			k_sleep(K_MSEC(20));
+		}
+		enter_shelf("button");
+	}
+	leds_off();
+}
+
+/*
+ * Delayed Deployment: advertise-only until the gateway's deployAt, then return
+ * so main() falls into production. No scan, motion, NOR rows, or checkpoint;
+ * LED off. A reset here lands in shelf (clock is RAM-only), same as production.
+ */
+static void run_delayed_deployment(uint32_t deploy_at)
+{
+	int64_t now_s = k_uptime_get() / 1000;
+	uint32_t adv_phase = prod_id_phase_s(DELAYED_ADV_INTERVAL_S, 0x5AU);
+	int64_t last_adv_s = now_s - (int64_t)DELAYED_ADV_INTERVAL_S + (int64_t)adv_phase;
+	int64_t next_batt_s = now_s + (int64_t)DELAYED_BATT_CHECK_S;
+	uint32_t now = juxta_time_now();
+
+	atomic_set(&app_mode, JUXTA_OP_MODE_DELAYED);
+	juxta_motion_stop();
+	leds_off();
+	adv_batt_pct = juxta_vdd_mv_to_percent_cr2032(juxta_vdd_read_mv());
+	juxta_rtt_jxs("deploy_scheduled");
+	if (log_ctx.initialized) {
+		(void)juxta_log_append_event(&log_ctx, juxta_settings_get(), local_name,
+					     "deploy_scheduled", now);
+	}
+	LOG_INF("Delayed Deployment until %u (in %u s) — adv every %u s only", deploy_at,
+		deploy_at - now, DELAYED_ADV_INTERVAL_S);
+
+	while (juxta_time_now() < deploy_at) {
+		now_s = k_uptime_get() / 1000;
+
+		prod_wdt_feed();
+		if (atomic_cas(&reset_to_shelf_req, 1, 0)) {
+			enter_shelf("gateway_reset");
+		}
+		button_hold_to_shelf();
+
+		if (now_s >= next_batt_s) {
+			next_batt_s = now_s + (int64_t)DELAYED_BATT_CHECK_S;
+			if (battery_uvlo_tripped()) {
+				if (log_ctx.initialized) {
+					(void)juxta_log_append_event(&log_ctx, juxta_settings_get(),
+								     local_name, "low_battery",
+								     juxta_time_now());
+					k_sleep(K_MSEC(50));
+				}
+				enter_uvlo_lockout("delayed");
+			}
+			adv_batt_pct = juxta_vdd_mv_to_percent_cr2032(juxta_vdd_read_mv());
+		}
+
+		if (now_s >= last_adv_s + (int64_t)DELAYED_ADV_INTERVAL_S) {
+			last_adv_s = now_s;
+			(void)juxta_antenna_select(1);
+			ad_prod[1].data_len = (uint8_t)strlen(local_name);
+			adv_status_update();
+			if (bt_le_adv_start(BT_LE_ADV_NCONN_IDENTITY, ad_prod, ARRAY_SIZE(ad_prod),
+					    NULL, 0) == 0) {
+				k_sleep(K_MSEC(ADV_BURST_MS));
+				(void)bt_le_adv_stop();
+			}
+		}
+
+		k_sleep(K_MSEC(DELAYED_LOOP_MS));
+	}
+
+	juxta_rtt_jxs("deploy_start");
+	if (log_ctx.initialized) {
+		(void)juxta_log_append_event(&log_ctx, juxta_settings_get(), local_name,
+					     "deploy_start", juxta_time_now());
+	}
+	LOG_INF("Delayed Deployment reached — starting production");
+	(void)juxta_motion_start();
+}
+
 static void run_production(void)
 {
 	const struct juxta_settings *s;
@@ -1123,6 +1327,7 @@ static void run_production(void)
 	atomic_set(&app_mode, JUXTA_OP_MODE_PROD);
 	juxta_ble_set_production_ready();
 	(void)juxta_checkpoint_reset();
+	adv_batt_pct = juxta_vdd_mv_to_percent_cr2032(juxta_vdd_read_mv());
 	leds_off();
 	LOG_INF("Production started (NOR + RTT, dual-ant max RSSI)");
 
@@ -1146,38 +1351,7 @@ static void run_production(void)
 			enter_shelf("gateway_reset");
 		}
 
-		/* Magnet during prod → shelf (R+B cue, off at 3 s = commit) */
-		if (gpio_pin_get_dt(&button) > 0) {
-			int held = 0;
-			bool committed = false;
-
-			leds_off();
-			(void)gpio_pin_set_dt(&led_r, 1);
-			(void)gpio_pin_set_dt(&led_b, 1);
-
-			while (gpio_pin_get_dt(&button) > 0) {
-				prod_wdt_feed();
-				k_sleep(K_MSEC(20));
-				held += 20;
-				if (held >= (int)MAGNET_DEBOUNCE_MS) {
-					committed = true;
-					leds_off(); /* commit cue */
-					break;
-				}
-			}
-
-			if (committed) {
-				blink_n(5);
-				/* Let the user release before the shelf wait loop. */
-				k_sleep(K_SECONDS(1));
-				while (gpio_pin_get_dt(&button) > 0) {
-					prod_wdt_feed();
-					k_sleep(K_MSEC(20));
-				}
-				enter_shelf("magnet");
-			}
-			leds_off();
-		}
+		button_hold_to_shelf();
 
 		s = juxta_settings_get();
 		/*
@@ -1210,6 +1384,7 @@ static void run_production(void)
 			last_adv_s = now_s;
 			(void)juxta_antenna_select(1);
 			ad_prod[1].data_len = (uint8_t)strlen(local_name);
+			adv_status_update();
 			if (bt_le_adv_start(BT_LE_ADV_NCONN_IDENTITY, ad_prod, ARRAY_SIZE(ad_prod),
 					    NULL, 0) == 0) {
 				k_sleep(K_MSEC(ADV_BURST_MS));
@@ -1403,6 +1578,13 @@ int main(void)
 	}
 
 	run_sync_phase();
+	{
+		uint32_t deploy_at = juxta_ble_deploy_at();
+
+		if (deploy_at != 0U && deploy_at > juxta_time_now()) {
+			run_delayed_deployment(deploy_at);
+		}
+	}
 	run_production();
 
 	enter_shelf("prod_exit");

@@ -194,6 +194,26 @@ void juxta_motion_stop(void)
 	(void)k_work_cancel_delayable_sync(&poll_work, &sync);
 }
 
+int juxta_motion_start(void)
+{
+	if (adxl_dev == NULL || !device_is_ready(adxl_dev)) {
+		return -ENODEV;
+	}
+	if (ready) {
+		return 0;
+	}
+
+	/* A stale last sample would count the whole idle gap as one motion tick. */
+	(void)k_mutex_lock(&lock, K_FOREVER);
+	have_last = false;
+	motion_count = 0U;
+	(void)k_mutex_unlock(&lock);
+
+	ready = true;
+	(void)k_work_schedule(&poll_work, K_NO_WAIT);
+	return 0;
+}
+
 void juxta_motion_set_temp_offset_c(float ambient_c)
 {
 	(void)k_mutex_lock(&lock, K_FOREVER);

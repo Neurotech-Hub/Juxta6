@@ -247,6 +247,27 @@ uint8_t juxta_log_memory_level_percent(const struct juxta_log_context *ctx)
 	return worst;
 }
 
+uint32_t juxta_log_type_bytes(const struct juxta_log_context *ctx, enum juxta_log_type type)
+{
+	uint32_t total = 0U;
+
+	if (!ctx || !ctx->initialized)
+	{
+		return 0U;
+	}
+
+	LOG_LOCK();
+	for (uint16_t i = 0; i < ctx->file_count; i++)
+	{
+		if (ctx->files[i].type == type)
+		{
+			total += ctx->files[i].length;
+		}
+	}
+	LOG_UNLOCK();
+	return total;
+}
+
 static int flash_append(struct juxta_log_context *ctx, uint32_t off, const void *data, size_t len)
 {
 	const struct flash_parameters *params = flash_get_parameters(ctx->flash);

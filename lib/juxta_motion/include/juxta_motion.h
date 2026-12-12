@@ -51,6 +51,12 @@ void juxta_motion_set_temp_offset_c(float ambient_c);
  */
 void juxta_motion_stop(void);
 
+/**
+ * Restart the 100 ms poll after juxta_motion_stop() without re-probing.
+ * Requires a prior successful juxta_motion_init(). No-op if already running.
+ */
+int juxta_motion_start(void);
+
 #ifdef __cplusplus
 }
 #endif
